@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState} from "react";
 import {createRoot} from "react-dom/client";
-import {Heart, RotateCcw, Search} from "lucide-react";
+import {Heart, Moon, RotateCcw, Search, ShoppingBasket, Sun, UserRound} from "lucide-react";
 import {Badge} from "@/components/ui/badge";
 import {Button} from "@/components/ui/button";
 import {Card, CardContent} from "@/components/ui/card";
@@ -8,23 +8,143 @@ import {Input} from "@/components/ui/input";
 import {NativeSelect, NativeSelectOption} from "@/components/ui/native-select";
 import recipes from "./recipes.json";
 import {filterCatalog, matchingRecipes} from "./matching";
+import {authenticate, currentProfile, signOut} from "./profiles";
+import {shoppingItems} from "./shopping";
 import "./style.css";
 
-const routes = [["", "Головна"], ["ingredients", "Підбір"], ["recipes", "Каталог"], ["favorites", "Обране"]];
+const routes = [["", "Головна"], ["ingredients", "Підбір"], ["recipes", "Каталог"], ["favorites", "Обране"], ["shopping", "Покупки"]];
 const ingredients = [...new Set(recipes.flatMap(recipe => recipe.ingredients.map(([name]) => name)))].sort((a, b) => a.localeCompare(b, "uk"));
-const asset = filename => import.meta.env.BASE_URL + filename + "?v=" + __PHOTO_VERSIONS__[filename];
 const recipeUrl = recipe => "#/recipes/" + recipe.id;
 const format = new Intl.NumberFormat("uk", {maximumFractionDigits: 2});
 const storageKey = "easyrecipe-favorites";
 const initialFilters = {query: "", type: "", time: "", difficulty: "", diet: "", sort: "time"};
 
-function readFavorites() {
+function readStored(key, fallback) {
   try {
-    const saved = JSON.parse(localStorage.getItem(storageKey) || "[]");
-    return new Set(Array.isArray(saved) ? saved : []);
+    return JSON.parse(localStorage.getItem(key)) ?? fallback;
   } catch {
-    return new Set();
+    return fallback;
   }
+}
+
+function ThemeToggle() {
+  const [theme, setTheme] = useState(() => readStored("easyrecipe-theme", null));
+  const [systemDark, setSystemDark] = useState(() => matchMedia("(prefers-color-scheme: dark)").matches);
+  const dark = theme === null ? systemDark : theme === "dark";
+  const label = dark ? "Увімкнути світлу тему" : "Увімкнути темну тему";
+
+  useEffect(() => {
+    const media = matchMedia("(prefers-color-scheme: dark)");
+    const update = event => setSystemDark(event.matches);
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+  }, [dark]);
+
+  function toggle() {
+    const next = dark ? "light" : "dark";
+    setTheme(next);
+    try { localStorage.setItem("easyrecipe-theme", JSON.stringify(next)); } catch {}
+  }
+
+  return <Button type="button" variant="outline" size="icon" title={label} aria-label={label} onClick={toggle}>
+    {dark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
+  </Button>;
+}
+
+function Profile({profile, onProfile}) {
+  const [registration, setRegistration] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    setPending(true);
+    setError("");
+    try {
+      onProfile(await authenticate({...Object.fromEntries(data), registration}));
+    } catch (failure) {
+      setError(failure instanceof DOMException ? "Не вдалося увійти. Перевірте налаштування сховища браузера." : failure.message);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  if (profile) return <>
+    <Intro title="Профіль">Ви увійшли як {profile.name}.</Intro>
+    <section className="panel profile-panel">
+      <p>{profile.email}</p>
+      <div className="actions">
+        <Button asChild><a href="#/shopping">Мої покупки</a></Button>
+        <Button variant="outline" onClick={() => {signOut(); onProfile(null);}}>Вийти</Button>
+      </div>
+    </section>
+  </>;
+
+  const title = registration ? "Створити профіль" : "Увійти";
+  return <>
+    <Intro title={title}>Профіль, обране та список покупок зберігаються в цьому браузері.</Intro>
+    <form className="panel profile-panel profile-form" onSubmit={submit}>
+      {registration && <label className="field">Ім’я<Input name="name" autoComplete="name" maxLength={60} required /></label>}
+      <label className="field">Електронна пошта<Input type="email" name="email" autoComplete="username" maxLength={254} required /></label>
+      <label className="field">Пароль<Input key={title} type="password" name="password" autoComplete={registration ? "new-password" : "current-password"} minLength={registration ? 8 : undefined} maxLength={128} required /></label>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="actions">
+        <Button type="submit" disabled={pending}>{pending ? "Зачекайте…" : title}</Button>
+        <Button type="button" variant="outline" disabled={pending} onClick={() => {setRegistration(!registration); setError("");}}>
+          {registration ? "Я вже маю профіль" : "Зареєструватися"}
+        </Button>
+      </div>
+    </form>
+  </>;
+}
+
+function Shopping({shopping, updateShopping}) {
+  const items = shoppingItems(shopping.entries, recipes);
+  const checked = new Set(shopping.checked);
+  const bought = items.filter(item => checked.has(item.key)).length;
+
+  function toggle(item) {
+    if (checked.has(item.key)) checked.delete(item.key);
+    else checked.add(item.key);
+    updateShopping({...shopping, checked: [...checked]});
+  }
+
+  function remove(id) {
+    const entries = shopping.entries.filter(entry => entry.id !== id);
+    const remaining = shoppingItems(entries, recipes).map(item => item.key);
+    updateShopping({entries, checked: remaining.filter(key => checked.has(key))});
+  }
+
+  return <>
+    <Intro title="Список покупок">Додавайте страви з каталогу. Однакові продукти в тих самих одиницях підсумовуються.</Intro>
+    {items.length === 0 ? <Empty>Відкрийте <a href="#/recipes">рецепт у каталозі</a>, оберіть кількість порцій і додайте продукти.</Empty> :
+      <div className="shopping-layout">
+        <section className="panel">
+          <h2>Продукти</h2>
+          <p className="muted" role="status">Куплено {bought} із {items.length}</p>
+          <progress className="shopping-progress" value={bought} max={items.length} aria-label="Куплені продукти" />
+          <ul className="shopping-items">{items.map(item =>
+            <li key={item.key}><label className="step">
+              <input type="checkbox" checked={checked.has(item.key)} onChange={() => toggle(item)} />
+              <span>{item.name} · {format.format(item.quantity)} {item.unit}</span>
+            </label></li>)}</ul>
+        </section>
+        <section className="panel">
+          <h2>Додані рецепти</h2>
+          <ul className="shopping-recipes">{shopping.entries.map(({id, portions}) => {
+            const item = recipes.find(recipe => recipe.id === id);
+            return item && <li key={id}><span><a href={recipeUrl(item)}>{item.name}</a><br /><small>Порцій: {portions}</small></span>
+              <Button variant="outline" aria-label={`Видалити зі списку: ${item.name}`} onClick={() => remove(id)}>Видалити</Button></li>;
+          })}</ul>
+          <div className="actions"><Button asChild><a href="#/recipes">До каталогу</a></Button></div>
+        </section>
+      </div>}
+  </>;
 }
 
 function Metadata({recipe}) {
@@ -42,7 +162,7 @@ function FavoriteButton({recipe, favorites, onFavorite, detail = false}) {
 
 function RecipeCard({recipe, missing, favoriteProps, heading: Heading = "h3"}) {
   return <Card role="article" className="card">
-    <img src={asset(recipe.image)} alt={recipe.alt} width="480" height="300" loading="lazy" />
+    <img src={recipe.image} alt={recipe.alt} width="480" height="300" loading="lazy" />
     <FavoriteButton recipe={recipe} {...favoriteProps} />
     <CardContent className="card-body">
       <Heading><a href={recipeUrl(recipe)}>{recipe.name}</a></Heading>
@@ -76,7 +196,7 @@ function Home({favoriteProps}) {
         <p>Обери продукти зі свого холодильника й знайди страву, яку можна приготувати вже сьогодні.</p>
         <div className="actions"><Button asChild><a href="#/ingredients">Підібрати рецепт</a></Button><Button asChild variant="outline"><a href="#/recipes">Переглянути каталог</a></Button></div>
       </div>
-      <img src={asset("hero.jpg")} alt="Омлет із зеленню, яйця й помідори на столі" width="744" height="449" fetchPriority="high" />
+      <img src={recipes[0].image} alt={recipes[0].alt} width="744" height="449" fetchPriority="high" />
     </section>
     <section className="section" aria-labelledby="ideas">
       <div className="section-head"><h2 id="ideas">Смачні ідеї на сьогодні</h2><a href="#/recipes">Усі рецепти</a></div>
@@ -169,19 +289,25 @@ function Catalog({filters, setFilters, selected, favoriteProps}) {
   </>;
 }
 
-function RecipeDetail({recipe, favoriteProps}) {
-  const [portions, setPortions] = useState(recipe.servings);
+function RecipeDetail({recipe, favoriteProps, savedPortions, onShop}) {
+  const [portions, setPortions] = useState(savedPortions ?? recipe.servings);
   return <>
     <a href="#/recipes">До каталогу</a>
     <section className="detail">
       <div className="detail-copy"><h1>{recipe.name}</h1><Metadata recipe={recipe} /><FavoriteButton recipe={recipe} detail {...favoriteProps} /></div>
-      <img src={asset(recipe.image)} alt={recipe.alt} width="480" height="300" />
+      <img src={recipe.image} alt={recipe.alt} width="480" height="300" />
     </section>
     <div className="recipe-body">
       <section className="panel"><h2>Інгредієнти</h2>
         <SelectField label="Кількість порцій" values={[1, 2, 3, 4, 5, 6]} value={portions} onChange={value => setPortions(Number(value))} />
         <ul aria-live="polite">{recipe.ingredients.map(([name, quantity, unit]) =>
           <li key={name}>{name} — {format.format(quantity * portions / recipe.servings)} {unit}</li>)}</ul>
+        <div className="actions">
+          <Button onClick={() => onShop(recipe, portions)}><ShoppingBasket aria-hidden="true" />
+            {savedPortions === undefined ? "Додати до покупок" : "Оновити список покупок"}
+          </Button>
+          {savedPortions !== undefined && <a href="#/shopping">Переглянути список</a>}
+        </div>
       </section>
       <section className="panel"><h2>Приготування</h2><ol>{recipe.steps.map(step =>
         <li key={step}><label className="step"><input type="checkbox" /><span>{step}</span></label></li>)}</ol></section>
@@ -204,7 +330,10 @@ function App() {
   const [route, setRoute] = useState(readRoute);
   const [selected, setSelected] = useState(() => new Set());
   const [filters, setFilters] = useState(initialFilters);
-  const [favorites, setFavorites] = useState(readFavorites);
+  const [profile, setProfile] = useState(currentProfile);
+  const scopedKey = key => profile ? key + ":" + profile.email : key;
+  const [favorites, setFavorites] = useState(() => new Set(readStored(scopedKey(storageKey), [])));
+  const [shopping, setShopping] = useState(() => readStored(scopedKey("easyrecipe-shopping"), {entries: [], checked: []}));
   const [notice, setNotice] = useState("");
   const main = useRef(null);
   const initialRoute = useRef(true);
@@ -225,7 +354,7 @@ function App() {
     }
     main.current.focus({preventScroll: true});
     scrollTo(0, 0);
-  }, [route]);
+  }, [route, profile]);
   useEffect(() => {
     if (!notice) return;
     const timeout = setTimeout(() => setNotice(""), 5000);
@@ -251,10 +380,35 @@ function App() {
       }
     }
     let persistenceMessage = "";
-    try { localStorage.setItem(storageKey, JSON.stringify([...next])); }
+    try { localStorage.setItem(scopedKey(storageKey), JSON.stringify([...next])); }
     catch { persistenceMessage = " Браузерне сховище недоступне. Зміна діє до перезавантаження."; }
     setFavorites(next);
     setNotice(`${saved ? "Збережено" : "Видалено з обраного"}: ${item.name}.${persistenceMessage}`);
+  }
+
+  function onProfile(next) {
+    const suffix = next ? ":" + next.email : "";
+    setFavorites(new Set(readStored(storageKey + suffix, [])));
+    setShopping(readStored("easyrecipe-shopping" + suffix, {entries: [], checked: []}));
+    setProfile(next);
+    setNotice(next ? `Вітаємо, ${next.name}!` : "Ви вийшли з профілю.");
+  }
+
+  function updateShopping(next, message = "") {
+    setShopping(next);
+    try {
+      localStorage.setItem(scopedKey("easyrecipe-shopping"), JSON.stringify(next));
+    } catch {
+      message += " Браузерне сховище недоступне. Зміна діє до перезавантаження.";
+    }
+    if (message) setNotice(message.trim());
+  }
+
+  function onShop(item, portions) {
+    const entries = shopping.entries.filter(entry => entry.id !== item.id);
+    entries.push({id: item.id, portions});
+    const checked = shoppingItems(entries, recipes).map(product => product.key).filter(key => shopping.checked.includes(key));
+    updateShopping({entries, checked}, `Список покупок оновлено: ${item.name}.`);
   }
 
   const favoriteProps = {favorites, onFavorite};
@@ -262,8 +416,11 @@ function App() {
   if (!view) screen = <Home favoriteProps={favoriteProps} />;
   else if (view === "ingredients") screen = <IngredientPicker {...{selected, setSelected, favoriteProps}} />;
   else if (view === "recipes" && !id) screen = <Catalog {...{filters, setFilters, selected, favoriteProps}} />;
-  else if (view === "recipes" && recipe) screen = <RecipeDetail key={recipe.id} {...{recipe, favoriteProps}} />;
+  else if (view === "recipes" && recipe) screen = <RecipeDetail key={recipe.id} {...{recipe, favoriteProps, onShop}}
+    savedPortions={shopping.entries.find(entry => entry.id === recipe.id)?.portions} />;
   else if (view === "favorites") screen = <Favorites favoriteProps={favoriteProps} />;
+  else if (view === "shopping") screen = <Shopping {...{shopping, updateShopping}} />;
+  else if (view === "profile") screen = <Profile {...{profile, onProfile}} />;
   else screen = <><Intro title="Сторінку не знайдено">Можливо, посилання застаріло.</Intro><a className="button" href="#/recipes">До каталогу</a></>;
 
   return <>
@@ -272,6 +429,12 @@ function App() {
       <a className="brand" href="#/"><span aria-hidden="true">ER</span> EasyRecipe</a>
       <nav aria-label="Основна навігація">{routes.map(([path, title]) =>
         <a key={path} href={`#/${path}`} aria-current={view === path ? (id ? "location" : "page") : undefined}>{title}</a>)}</nav>
+      <div className="header-actions">
+        <ThemeToggle />
+        <Button asChild variant="outline"><a href="#/profile" aria-current={view === "profile" ? "page" : undefined}>
+          <UserRound aria-hidden="true" />{profile ? "Профіль" : "Увійти"}
+        </a></Button>
+      </div>
     </div></header>
     <main className="wrap" id="main" ref={main} tabIndex={-1}>{screen}</main>
     <p id="notice" className={notice ? undefined : "sr"} role="status">{notice}</p>
